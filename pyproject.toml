@@ -14,7 +14,7 @@ dependencies = [
   "spectral-cube>=0.5",
   "radio-beam>=0.3",
 ]
-requires-python = ">=3.7"
+requires-python = ">=3.9"
 authors = [{ name = "Jaime E. Pineda", email = "jpineda@mpe.mpg.de" }]
 maintainers = [{ name = "Jaime E. Pineda", email = "jpineda@mpe.mpg.de" }]
 description = "Tools to help analysis of velocity cubes and velocity fields."
