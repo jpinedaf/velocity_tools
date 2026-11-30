@@ -10,7 +10,7 @@ dependencies = [
   "scipy>=1.7",
   "numpy>=1.21",
   "matplotlib>=3.4",
-  "scikit-image>=0.9",
+  "scikit-image>=0.22",
   "spectral-cube>=0.5",
   "radio-beam>=0.3",
 ]
