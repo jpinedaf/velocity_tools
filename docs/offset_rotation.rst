@@ -90,33 +90,59 @@ The profile can also be calculated in logarithmic space by setting the
 Masks defined in Velocity
 -------------------------
 
-The function ``mask_velocity`` calculates the mask for a given data cube 
+The function ``mask_velocity`` calculates a mask for a given data cube
 using a velocity map and linewidth.
 It takes a `SpectralCube <https://spectral-cube.readthedocs.io/>`_ object 
 (data cube) and a velocity map as input. 
-A mask is created at each pixel center on the velocity from the 
-velocity map it includes all channels within a separation of 
-``linewidth`` of the velocity map. It returns a boolean mask with the
-same shape as the data cube, which is useful for lines with a single 
+A mask is created at each spatial pixel. It includes channels separated from
+the expected velocity by less than ``v_width``. The function returns an array
+with the same shape as the data cube, which is useful for lines with a single
 Gaussian component.
-The function is used as follows to create an improved 
-integrated intensity map:
+
+For example, the following creates a velocity mask and the corresponding
+moment-0 and moment-1 maps:
 
 .. code-block:: python
 
     from velocity_tools.coordinate_offsets import mask_velocity
     from spectral_cube import SpectralCube
-    import numpy as np
     from astropy import units as u
     from astropy.io import fits
-    import matplotlib.pyplot as plt
-    plt.ion()
 
-    # Generate some data
     cube = SpectralCube.read('my_cube.fits')
     vmap = fits.getdata('my_velocity_map.fits') * u.km/u.s
-    mask = mask_velocity(cube, vmap, linewidth=1.0*u.km/u.s)
+    mask = mask_velocity(cube, vmap, v_width=1.0*u.km/u.s)
 
-    cube = cube.with_mask(mask)
-    moment0 = cube.moment0(axis=0)
+    masked_cube = cube.with_mask(mask.astype(bool))
+    moment0 = masked_cube.moment(order=0)
+    moment1 = masked_cube.moment(order=1)
+    moment0.write('my_cube_masked_moment0.fits', overwrite=True)
+    moment1.write('my_cube_masked_moment1.fits', overwrite=True)
+
+The same procedure can be repeated for different velocity widths. This is
+useful when deciding whether a narrow mask removes emission or a broader mask
+introduces too much noise:
+
+.. code-block:: python
+
+    for width in (1.0, 2.0) * u.km/u.s:
+        mask = mask_velocity(cube, vmap, v_width=width)
+        masked_cube = cube.with_mask(mask.astype(bool))
+        prefix = f"my_cube_masked_{width.value:g}kms"
+
+        fits.writeto(
+            f"{prefix}.fits",
+            mask.astype(float),
+            fits.getheader('my_cube.fits'),
+            overwrite=True,
+        )
+        masked_cube.moment(order=0).write(
+            f"{prefix}_moment0.fits", overwrite=True
+        )
+        masked_cube.moment(order=1).write(
+            f"{prefix}_moment1.fits", overwrite=True
+        )
+
+A complete command-line version of this example is available in
+``docs/examples/example_Vlsr_mask.py``.
 

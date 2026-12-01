@@ -75,9 +75,9 @@ The function is used as follows:
     # coordinates targeted by the GOTHAM survey
     ra0 = 70.4270833 * u.deg
     dec0 = 25.6907778 * u.deg
+    center_coord = SkyCoord(ra0, dec0, frame='fk5')
     off_frame = center_coord.skyoffset_frame()
     inc0 = 30 * u.deg
-    center_coord = SkyCoord(ra0, dec0, frame='fk5')
     # pixel of 0.1 arcsec
     hdu.header['CDELT1'] = -0.125 * u.arcsec.to(u.deg)
     hdu.header['CDELT2'] = 0.125 * u.arcsec.to(u.deg)
@@ -96,12 +96,12 @@ The function is used as follows:
     results = keplerian_field.generate_Vlsr(
         hdu.header, ra0, dec0, PA_Angle=0.*u.deg, inclination=inc0, 
         distance=100.0*u.pc, R_out=400*u.au, Mstar=mass, 
-        Vc=0*u.km/u.s, do_plot=False)
+        Vc=0*u.km/u.s)
     
     results2 = keplerian_field.generate_Vlsr(
         hdu.header, ra0, dec0, PA_Angle=142.*u.deg, inclination=inc0, 
         distance=100.0*u.pc, R_out=400*u.au, Mstar=mass, 
-        Vc=0*u.km/u.s, do_plot=False)
+        Vc=0*u.km/u.s)
     # Plot the velocity field
     wcs_Vlsr = WCS(hdu.header)
     # create figure
@@ -127,6 +127,7 @@ The function is used as follows:
         alpha=1.0,
         vmin=-3, vmax=3, 
         transform=ax1.get_transform(wcs_Vlsr),
+    )
     style_delta(ax0)
     style_delta(ax1)
     plt.show()
@@ -143,4 +144,117 @@ The function is used as follows:
     :alt: Keplerian velocity field example using the ``generate_Vlsr`` function. 
     
     The left and right panel differ only in the position angle used.
-    
+
+
+Convolving and saving a velocity model
+--------------------------------------
+
+``generate_Vlsr`` returns several products in addition to the line-of-sight
+velocity field. ``results.r`` is the deprojected radius in physical distance
+units, ``results.theta`` is the deprojected position angle, and ``results.lat``
+and ``results.lon`` contain the rotated and deprojected offsets.
+
+The model can be convolved with the observing beam before comparing it to a
+velocity map. The FITS header supplied to ``convolve_Vlsr`` must contain the
+beam keywords (``BMAJ``, ``BMIN``, and ``BPA``) and the pixel scale. The
+convolved map, as well as the model coordinates, can then be saved with
+physical units recorded in the FITS headers:
+
+.. code-block:: python
+
+    from velocity_tools import keplerian_field
+    from astropy.io import fits
+    from astropy import units as u
+
+    header = fits.getheader('observed_velocity_map.fits')
+
+    results = keplerian_field.generate_Vlsr(
+        header,
+        ra0=168.0*u.deg,
+        dec0=-70.0*u.deg,
+        PA_Angle=142*u.deg,
+        inclination=42*u.deg,
+        distance=110*u.pc,
+        R_out=350*u.au,
+        Mstar=2.2*u.Msun,
+        Vc=5.64*u.km/u.s,
+    )
+
+    # Match the spatial resolution of the observations.
+    convolved_velocity = keplerian_field.convolve_Vlsr(
+        results.v, header, dilation=True
+    )
+
+    # Compare the geometry and the beam-smoothed velocity in one figure.
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, 3, figsize=(12, 4))
+    radius_plot = axes[0].imshow(
+        results.r.to_value(u.au), origin='lower', interpolation='none'
+    )
+    angle_plot = axes[1].imshow(
+        results.theta.to_value(u.deg), origin='lower', interpolation='none'
+    )
+    velocity_plot = axes[2].imshow(
+        convolved_velocity.to_value(u.km/u.s),
+        origin='lower',
+        interpolation='none',
+        cmap='RdYlBu_r',
+    )
+    axes[0].set_title('Deprojected radius')
+    axes[1].set_title('Deprojected angle')
+    axes[2].set_title('Convolved velocity')
+    fig.colorbar(radius_plot, ax=axes[0], label='Radius (au)')
+    fig.colorbar(angle_plot, ax=axes[1], label='Angle (deg)')
+    fig.colorbar(velocity_plot, ax=axes[2], label='Velocity (km/s)')
+    plt.show()
+
+    # The headers must be copied because BUNIT is different for each output.
+    velocity_header = header.copy()
+    velocity_header['BUNIT'] = 'km/s'
+    fits.writeto(
+        'model_velocity.fits',
+        results.v.to_value(u.km/u.s),
+        velocity_header,
+        overwrite=True,
+    )
+    fits.writeto(
+        'model_velocity_convolved.fits',
+        convolved_velocity.to_value(u.km/u.s),
+        velocity_header,
+        overwrite=True,
+    )
+
+    radius_header = header.copy()
+    radius_header['BUNIT'] = 'au'
+    fits.writeto(
+        'model_radius.fits',
+        results.r.to_value(u.au),
+        radius_header,
+        overwrite=True,
+    )
+
+    angle_header = header.copy()
+    angle_header['BUNIT'] = 'deg'
+    fits.writeto(
+        'model_angle.fits',
+        results.theta.to_value(u.deg),
+        angle_header,
+        overwrite=True,
+    )
+    fits.writeto(
+        'model_latitude.fits',
+        results.lat.to_value(u.deg),
+        angle_header,
+        overwrite=True,
+    )
+    fits.writeto(
+        'model_longitude.fits',
+        results.lon.to_value(u.deg),
+        angle_header,
+        overwrite=True,
+    )
+
+Set ``dilation=False`` (the default) to retain the beam convolution at all
+available pixels. With ``dilation=True``, values outside one beam of the
+finite input model are set to ``NaN``.
