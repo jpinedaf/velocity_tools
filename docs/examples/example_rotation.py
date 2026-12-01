@@ -2,7 +2,7 @@
 import numpy as np
 import astropy.units as u
 import matplotlib.pyplot as plt
-from velocity_tools.coordinate_offsets import rotate_xyz
+from velocity_tools.stream_lines import rotate_xyz
 
 # Initial test: change in PA for vector = showin x- and y-axes
 x_x = 1.0
