@@ -83,6 +83,23 @@ def _integrated_streamline(theta0):
     return position, velocity
 
 
+def test_streamline_at_zero_initial_radial_velocity():
+    # Parameters from example_stream.py can round cos(orb_ang) slightly above 1.
+    mass = 0.5 * u.Msun
+    r0 = 1e4 * u.au
+    omega = (np.sqrt(G * mass * 300 * u.au) / r0**2).decompose()
+    params = dict(mass=mass, r0=r0, omega=omega, theta0=30 * u.deg)
+    r = [10000, 9990, 5000, 1000, 310] * u.au
+    with np.errstate(invalid="raise"):
+        theta = sl.stream_line(r, **params)
+        v_r, v_theta, v_phi = sl.stream_line_vel(r, theta, **params)
+
+    assert np.all(np.isfinite([v_r.value, v_theta.value, v_phi.value]))
+    np.testing.assert_allclose(v_r[0].to_value(u.km / u.s), 0, atol=1e-7)
+    # Integrating the orbit to 310 au gives a polar angle of 48.58837 degrees.
+    np.testing.assert_allclose(theta[-1].to_value(u.deg), 48.58837, atol=1e-3)
+
+
 @pytest.mark.parametrize("theta0", [30 * u.deg, 130 * u.deg])
 def test_streamline_matches_numerical_integration(theta0):
     velocity_tools_position, velocity_tools_velocity = _velocity_tools_streamline(theta0)
