@@ -217,3 +217,17 @@ def test_periapsis_before_midplane():
     radius = np.linalg.norm(last)
     angles = sl.stream_line([1, 0.999] * radius, **kwargs)
     assert np.isnan(angles[1])
+
+
+@pytest.mark.parametrize("degrees", [1, 179])
+def test_launch_azimuth(degrees):
+    launch = degrees * u.deg
+    theta = sl.stream_line([10000.0, 9999.99] * u.au, theta0=launch)
+    azimuth = sl.get_dphi(theta, theta0=launch).to_value(u.rad)
+    assert azimuth[0] == 0
+    assert np.isfinite(azimuth[1]) and azimuth[1] > 0
+    # Exercise callers that supply a polar angle reconstructed independently.
+    reconstructed = np.arccos(np.cos(launch))
+    assert sl.get_dphi(reconstructed, theta0=launch).to_value(u.rad) == 0
+    outside = (0.99 if degrees == 1 else 179.01) * u.deg
+    assert np.isnan(sl.get_dphi(outside, theta0=launch))

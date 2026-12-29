@@ -38,7 +38,8 @@ def vfit(x, y, v, ev, distance=300.0 * u.pc):
     of km/s/pc, while the position angle is in degrees measured
     East-from-North. Velocities are reported in km/s. Predicted velocities
     have the input shape. Three non-collinear samples give NaN reduced
-    chi-square because there are no residual degrees of freedom.
+    chi-square because there are no residual degrees of freedom. At zero gradient,
+    the position angle and the propagated angle and gradient errors are NaN.
     :raises ValueError: If shapes differ or positions cannot define a unique plane.
     """
     shape = x.shape
@@ -82,7 +83,8 @@ def _fit_plane(x_d, y_d, v_d, ev_d, wt, shape):
     suma = np.sum(wt)
     x_mean = np.sum(x_d * wt) / suma
     y_mean = np.sum(y_d * wt) / suma
-    v_mean = np.sum(v_d * wt) / suma
+    # Center an exactly constant field without rounding its common velocity.
+    v_mean = v_d[0] if np.all(v_d == v_d[0]) else np.sum(v_d * wt) / suma
     # relative units
     dx = x_d - x_mean
     dy = y_d - y_mean
@@ -107,26 +109,26 @@ def _fit_plane(x_d, y_d, v_d, ev_d, wt, shape):
     vc = coeffs[0] + v_mean
     vp = coeffs[0] + gx * dx + gy * dy
     grad = np.sqrt(gx**2 + gy**2)
-    posang = np.rad2deg(np.arctan2(gx, gy))  # + np.pi/2.)
     # chi^2_red
     red_chisq = np.sum((dv - vp) ** 2 * wt) / (dv.size - 3) if dv.size > 3 else np.nan
 
     vc_err = 0.0
-    # grad_err = np.sqrt((gx * errx)**2 + (gy * erry)**2) / grad
-    # paerr = np.rad2deg(np.sqrt((gx / (gx**2 + gy**2))**2 * erry**2 +
-    #                  (gy / (gx**2 + gy**2))**2 * errx**2))
-    # Associated error including covariance
-    grad_err = (
-        np.sqrt((gx * errx) ** 2 + (gy * erry) ** 2 + 2 * gx * gy * covar[2, 1]) / grad
-    )
-
-    paerr = np.rad2deg(
-        np.sqrt(
-            (gx / (gx**2 + gy**2)) ** 2 * erry**2
-            + (gy / (gx**2 + gy**2)) ** 2 * errx**2
-            - 2 * gx * gy / (gx**2 + gy**2) ** 2 * covar[2, 1]
+    if gx == 0 and gy == 0:
+        posang = grad_err = paerr = np.nan
+    else:
+        posang = np.rad2deg(np.arctan2(gx, gy))
+        grad_err = (
+            np.sqrt((gx * errx) ** 2 + (gy * erry) ** 2 + 2 * gx * gy * covar[2, 1])
+            / grad
         )
-    )
+
+        paerr = np.rad2deg(
+            np.sqrt(
+                (gx / (gx**2 + gy**2)) ** 2 * erry**2
+                + (gy / (gx**2 + gy**2)) ** 2 * errx**2
+                - 2 * gx * gy / (gx**2 + gy**2) ** 2 * covar[2, 1]
+            )
+        )
     chisq = red_chisq
     vp += v_mean
 
@@ -347,9 +349,9 @@ def vfit_image(file_vc, file_evc, distance=300.0 * u.pc, width=None, n_oversampl
     #
     print(result_all)
     hd["VG"] = result_all["grad"]
-    hd["VGerr"] = result_all["grad_err"]
-    hd["VG_PA"] = result_all["posang"]
-    hd["VG_PAerr"] = result_all["paerr"]
+    hd["VGerr"] = None if np.isnan(result_all["grad_err"]) else result_all["grad_err"]
+    hd["VG_PA"] = None if np.isnan(result_all["posang"]) else result_all["posang"]
+    hd["VG_PAerr"] = None if np.isnan(result_all["paerr"]) else result_all["paerr"]
     hd["VG_vc"] = result_all["vc"]
     results_image = {
         "grad": grad,

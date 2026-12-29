@@ -57,14 +57,23 @@ def theta_abs(theta, r_to_rc=0.1, theta0=np.radians(30), ecc=1.0, orb_ang=90 * u
 
 def get_dphi(theta, theta0=np.radians(30)):
     """
-    Gets the difference in Phi.
+    Get the azimuthal displacement in radians. Launch gives zero, and
+    angles outside the orbital geometry give NaN.
 
     :param theta: radians
     :param theta0: radians
 
     :return difference in Phi angle, in radians
     """
-    return np.arccos(np.tan(theta0) / np.tan(theta))
+    at_launch = theta == theta0
+    # Avoid the 0/0 polar launch and preserve the original angle return type.
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = np.tan(theta0) / np.where(at_launch, 1.0, np.tan(theta))
+    ratio = np.where(at_launch, 1.0, ratio)
+    # Roundoff in a reconstructed polar angle can move the tangent ratio
+    # about 1e-13 outside [-1, 1] at a one-degree launch.
+    bounded = np.where(np.abs(ratio) <= 1 + 1e-12, np.clip(ratio, -1, 1), np.nan)
+    return np.arccos(bounded)
 
 
 @dataclass
@@ -141,7 +150,11 @@ def stream_line(
     """Return polar angles on the inward branch, with NaN outside its bounds."""
     orbit = _InfallOrbit.from_launch(mass, r0, theta0, omega, v_r0)
     phase = orbit.phase(r.to_value(u.au))
-    return np.arccos(np.cos(theta0).value * np.cos(phase)) * u.rad
+    theta = np.arccos(np.cos(theta0).value * np.cos(phase))
+    return (
+        np.where(r.to_value(u.au) == orbit.launch, theta0.to_value(u.rad), theta)
+        * u.rad
+    )
 
 
 def stream_line_vel(

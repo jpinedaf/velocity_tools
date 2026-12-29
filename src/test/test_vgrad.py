@@ -241,3 +241,48 @@ def test_indexed_neighborhood_membership():
         )
         np.testing.assert_array_equal(regular, members)
         np.testing.assert_array_equal(irregular, members)
+
+
+def test_constant_velocity_fits(tmp_path):
+    y, x = np.indices((4, 4))
+    velocity = np.full(x.shape, 7.3)
+    error = (1 + x + 3 * y) / 10
+    unit = u.km / u.s
+    args = (x * u.arcsec, y * u.arcsec, velocity * unit, error * unit)
+    fit = velocity_tools.vgrad.vfit(*args)
+    local = velocity_tools.vgrad.vfit_local(*args, width=2 * u.arcsec, nmin=3)
+    np.testing.assert_array_equal(fit["v_pred"], velocity)
+    header = fits.Header(dict(CDELT1=-0.001, CDELT2=0.001, BMAJ=0.002, BMIN=0.002))
+    paths = [tmp_path / "v.fits", tmp_path / "err.fits"]
+    for path, data in zip(paths, (velocity, error)):
+        fits.writeto(path, data, header)
+    image = velocity_tools.vgrad.vfit_image(*paths, n_oversample=1)
+    for result in (fit, local, image):
+        assert np.all(result["grad"] == 0)
+        for key in ("posang", "paerr", "grad_err"):
+            assert np.isnan(result[key]).all()
+    assert fit["vc"] == 7.3
+    np.testing.assert_array_equal(local["vc"], velocity)
+    output = tmp_path / "gradient.fits"
+    fits.writeto(output, image["grad"], image["header"])
+    restored = fits.getheader(output)
+    assert restored["VG"] == 0 and restored["VG_vc"] == 7.3
+    for key in ("VG_PA", "VG_PAerr", "VGerr"):
+        assert restored[key] is None
+
+
+def test_weak_velocity_gradient():
+    y, x = np.indices((4, 4)) * u.arcsec
+    v = (x.value - 2 * y.value) * u.km / u.s
+    error = np.ones(x.shape) * u.km / u.s
+    reference = velocity_tools.vgrad.vfit(x, y, v, error)
+    weak = velocity_tools.vgrad.vfit(x, y, v * 1e-14, error)
+    for key, scale in (
+        ("grad", 1e-14),
+        ("posang", 1),
+        ("grad_err", 1),
+        ("paerr", 1e14),
+    ):
+        np.testing.assert_allclose(
+            weak[key], reference[key] * scale, rtol=1e-12, atol=0
+        )
