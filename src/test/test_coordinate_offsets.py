@@ -1,7 +1,11 @@
+from unittest.mock import Mock
+
 import astropy.units as u
 import numpy as np
 from astropy.coordinates import SkyCoord
 from astropy.io import fits
+from astropy.wcs import WCS
+from spectral_cube import SpectralCube
 import velocity_tools.coordinate_offsets as coordinate_offsets
 
 import pytest
@@ -48,6 +52,18 @@ def test_generate_offsets() -> None:
         np.testing.assert_allclose(getattr(transformed, name).to_value(u.arcsec), reference, atol=1e-5)
         np.testing.assert_allclose(getattr(from_cube, name).to_value(u.arcsec), reference, atol=1e-9)
 
+    rotated = coordinate_offsets.generate_offsets(
+        hdu.header, ra0, dec0, frame="icrs", pa_angle=45*u.deg, inclination=60*u.deg)
+    # A point 10 arcsec north projects equally onto the rotated axes.
+    # Inclination doubles the signed minor-axis displacement.
+    pixel = (5, 4)
+    major = 10 / np.sqrt(2)
+    minor = -2 * major
+    for quantity, expected in [(rotated.lat, major), (rotated.lon, minor),
+                               (rotated.r, np.hypot(major, minor))]:
+        assert quantity[pixel].to_value(u.arcsec) == pytest.approx(expected)
+    assert rotated.theta[pixel].to_value(u.rad) == pytest.approx(np.arctan2(minor, major))
+
 
 def test_average_profile() -> None:
     from velocity_tools.coordinate_offsets import average_profile
@@ -86,3 +102,56 @@ def test_profile_edges_and_empty_bins(log):
 def test_profile_validation(width, log, error):
     with pytest.raises(ValueError):
         coordinate_offsets.average_profile([0], [1], width, dy=error, log=log)
+
+
+@pytest.fixture
+def frequency_cube():
+    wcs = WCS(naxis=3)
+    wcs.wcs.ctype = ["RA---TAN", "DEC--TAN", "FREQ"]
+    wcs.wcs.crpix = [1, 1, 1]
+    # With this rest frequency, a 1 Hz drop gives 1 m/s radio velocity.
+    wcs.wcs.restfrq = 299792458.
+    wcs.wcs.crval = [0, 0, wcs.wcs.restfrq]
+    wcs.wcs.cdelt = [-0.01, 0.01, -30000000.]
+    return SpectralCube(data=np.ones((3, 2, 3))*u.K, wcs=wcs)
+
+
+def test_mask_velocity(frequency_cube):
+    centroids = [[0, 1, np.nan], [30000.5, 60000, -1]] * u.km/u.s
+    width = 1*u.km/u.s
+    expected = [[[1, 0, 0], [0, 0, 0]],
+                [[0, 0, 0], [1, 0, 0]],
+                [[0, 0, 0], [0, 1, 0]]]
+    for unit in (u.km/u.s, u.m/u.s):
+        mask = coordinate_offsets.mask_velocity(frequency_cube, centroids.to(unit), width.to(unit))
+        np.testing.assert_array_equal(mask, expected)
+
+
+@pytest.mark.parametrize("shape", [(1, 3), (3, 2)])
+def test_mask_velocity_shape(frequency_cube, shape):
+    with pytest.raises(ValueError, match="cube spatial shape"):
+        coordinate_offsets.mask_velocity(frequency_cube, np.zeros(shape)*u.km/u.s)
+
+
+def test_profile_uncertainties():
+    radii, values = [1, 1], [2, 12]
+    _, mean, _, error = coordinate_offsets.average_profile(radii, values, 1, dy=[1, 2])
+    np.testing.assert_allclose(mean, [4])
+    np.testing.assert_allclose(error, [1/np.sqrt(1.25)])
+    for oversample in (1, 4):
+        _, mean, _, error = coordinate_offsets.average_profile(radii, values, 1, oversample=oversample)
+        np.testing.assert_allclose(mean, [7])
+        np.testing.assert_allclose(error, [5*np.sqrt(oversample/2)])
+
+
+def test_deprecated_velocity_wrappers(monkeypatch):
+    from velocity_tools import keplerian_field
+
+    convolve = Mock()
+    monkeypatch.setattr(keplerian_field, "convolve_Vlsr", convolve)
+    data, header = np.ones((2, 2)), fits.Header()
+    with pytest.warns(DeprecationWarning, match=r"removed in version 1\.5\. Use keplerian_field\.convolve_Vlsr"):
+        assert coordinate_offsets.convolve_Vlsr(data, header) is convolve.return_value
+    convolve.assert_called_once_with(data, header, dilation=False)
+    with pytest.warns(DeprecationWarning, match=r"removed in version 1\.5\. Use keplerian_field\.generate_Vlsr"):
+        assert coordinate_offsets.generate_Vlsr(1*u.au, 0*u.deg) is None

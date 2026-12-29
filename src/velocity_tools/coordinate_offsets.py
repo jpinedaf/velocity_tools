@@ -26,7 +26,8 @@ def convolve_Vlsr(V_lsr, header):
     header : FITS header with beam and pixel size information
     """
     warnings.warn(
-        "convolve_Vlsr has been moved to keplerian_field. Please use keplerian_field.convolve_Vlsr instead. It will be removed in the next release.",
+        "coordinate_offsets.convolve_Vlsr is deprecated and will be removed in version 1.5. "
+        "Use keplerian_field.convolve_Vlsr instead.",
         DeprecationWarning,
     )
     from . import keplerian_field
@@ -43,7 +44,8 @@ def generate_Vlsr(
     Vc=5.2 * u.km / u.s,
 ) -> None:
     warnings.warn(
-        "generate_Vlsr has been deprecated. Please use keplerian_field.generate_Vlsr instead. It will be removed in the next release.",
+        "coordinate_offsets.generate_Vlsr is deprecated and will be removed in version 1.5. "
+        "Use keplerian_field.generate_Vlsr instead.",
         DeprecationWarning,
     )
     return None
@@ -101,10 +103,14 @@ def mask_velocity(cube, v_map, v_width=1.0 * u.km / u.s):
 
     :param v_width:
     :param cube: SpectralCube cube object to work on.
-    :param v_map: Centroid velocity map in velocity units.
+    :param v_map: Centroid velocity map matching the cube spatial shape.
     :return: Mask with shape the same as of the input cube,
       1=in the mask, 0=outside of the mask.
     """
+    if np.shape(v_map) != cube.shape[1:]:
+        raise ValueError(
+            f"Centroid map shape {np.shape(v_map)} must match cube spatial shape {cube.shape[1:]}"
+        )
     cube2 = cube.with_spectral_unit(u.km / u.s, velocity_convention="radio")
     vaxis = cube2.spectral_axis
     # Load Keplerian velocity model and give proper units
