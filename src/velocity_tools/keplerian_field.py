@@ -6,25 +6,27 @@ from astropy.wcs import WCS
 from astropy.convolution import convolve
 from skimage.morphology import erosion
 
+
 class result_container:
-    """ Function to create class container
-    """
+    """Function to create class container"""
+
     pass
 
+
 # @u.quantity_input
-def convolve_Vlsr(V_lsr:np.ndarray, header, dilation:bool=False) -> np.ndarray:
-    """ 
+def convolve_Vlsr(V_lsr: np.ndarray, header, dilation: bool = False) -> np.ndarray:
+    """
     It Convolves a pure theoretical Vlsr map with a requested beam.
     The beam is setup using the FITS header of the expected observation.
-    The convolution would mimick (at least at first order) the effect of a 
+    The convolution would mimick (at least at first order) the effect of a
     finite beam size in the observations.
-    The header is also used to convert the beam into pixel units before 
+    The header is also used to convert the beam into pixel units before
     convolving the map
 
     param :
     Vlsr : image with Velocity map to be convolved. It handles astropy.units.
     header : FITS header with beam and pixel size information
-    dilation : bool, optional  
+    dilation : bool, optional
         If dilation is True, then mask all convolved data beyond
         one beam.
     """
@@ -47,7 +49,7 @@ def convolve_Vlsr(V_lsr:np.ndarray, header, dilation:bool=False) -> np.ndarray:
     pixel_axes = np.linalg.solve(matrix, axes * widths)
     sigma = np.linalg.norm(pixel_axes, axis=1) / np.sqrt(8 * np.log(2))
     nx, ny = np.ceil(5 * sigma).astype(int)
-    y, x = np.mgrid[-ny:ny+1, -nx:nx+1]
+    y, x = np.mgrid[-ny : ny + 1, -nx : nx + 1]
     major, minor = np.linalg.inv(pixel_axes) @ np.array([x.ravel(), y.ravel()])
     radius_sq = (major**2 + minor**2).reshape(x.shape)
     kernel = np.exp(-4 * np.log(2) * radius_sq)
@@ -55,16 +57,19 @@ def convolve_Vlsr(V_lsr:np.ndarray, header, dilation:bool=False) -> np.ndarray:
     if dilation:
         footprint = radius_sq < 0.25
         rows, cols = np.nonzero(footprint)
-        footprint = footprint[rows.min():rows.max()+1, cols.min():cols.max()+1]
+        footprint = footprint[rows.min() : rows.max() + 1, cols.min() : cols.max() + 1]
         result[erosion(np.isnan(V_lsr), footprint)] = np.nan
     return result
 
 
-@u.quantity_input#(R_out=u.au, Mstar=u.Msun, Vc=u.km/u.s, inclination)
-def keplerian_field(radius_2d:u.au, Pangle_2d:u.deg, 
-                    Mstar:u.Msun =1*u.Msun, 
-                    inclination:u.deg = 30*u.deg, 
-                    R_out:u.au = 300*u.au) -> u.km/u.s:
+@u.quantity_input  # (R_out=u.au, Mstar=u.Msun, Vc=u.km/u.s, inclination)
+def keplerian_field(
+    radius_2d: u.au,
+    Pangle_2d: u.deg,
+    Mstar: u.Msun = 1 * u.Msun,
+    inclination: u.deg = 30 * u.deg,
+    R_out: u.au = 300 * u.au,
+) -> u.km / u.s:
     """
     Keplerian velocity field, for a star of mass=Mstar, inclination angle with
     respect of the sky of inclination.
@@ -81,21 +86,37 @@ def keplerian_field(radius_2d:u.au, Pangle_2d:u.deg,
     inclination : with units (e.g u.deg or u.rad)
     R_out : Maximum radius of the disk. Position outside this radius are blanked
     """
-    Kep_velo = 29.78 * np.sqrt(Mstar/u.Msun / (radius_2d/u.au)) \
-               * np.abs(np.sin(inclination)) * np.cos(Pangle_2d)*u.km/u.s
+    Kep_velo = (
+        29.78
+        * np.sqrt(Mstar / u.Msun / (radius_2d / u.au))
+        * np.abs(np.sin(inclination))
+        * np.cos(Pangle_2d)
+        * u.km
+        / u.s
+    )
     Kep_velo[radius_2d > R_out] = np.nan
 
     return Kep_velo
 
+
 @u.quantity_input
-def generate_Vlsr(header, ra0:u.deg, dec0:u.deg, frame:str='fk5',
-    PA_Angle:u.deg=142.*u.deg, inclination:u.deg=42.*u.deg, distance:u.pc=110.0*u.pc,
-    R_out:u.au=300.*u.au, Mstar:u.Msun=2.2*u.Msun, Vc:u.km/u.s=5.2*u.km/u.s) -> result_container:
+def generate_Vlsr(
+    header,
+    ra0: u.deg,
+    dec0: u.deg,
+    frame: str = "fk5",
+    PA_Angle: u.deg = 142.0 * u.deg,
+    inclination: u.deg = 42.0 * u.deg,
+    distance: u.pc = 110.0 * u.pc,
+    R_out: u.au = 300.0 * u.au,
+    Mstar: u.Msun = 2.2 * u.Msun,
+    Vc: u.km / u.s = 5.2 * u.km / u.s,
+) -> result_container:
     """
-    Keplerian velocity field, for a star of mass=Mstar, inclination angle with 
+    Keplerian velocity field, for a star of mass=Mstar, inclination angle with
     respect of the sky of inclination.
     The position in the disk is described in polar coordinates, radius and angle.
-    The central velocity of the star is Vlsr, 
+    The central velocity of the star is Vlsr,
     and the maximum outer disk radius is Rout
     It makes full use of astropy.units.
 
@@ -109,18 +130,20 @@ def generate_Vlsr(header, ra0:u.deg, dec0:u.deg, frame:str='fk5',
     R_out : Maximum radius of the disk. Position outside this radius are blanked
     """
     #
-    results = generate_offsets(header, ra0, dec0, frame=frame,
-                     pa_angle=PA_Angle, inclination=inclination)
+    results = generate_offsets(
+        header, ra0, dec0, frame=frame, pa_angle=PA_Angle, inclination=inclination
+    )
     # center = SkyCoord(ra0, dec0, frame='fk5')
-    # Load WCS 
+    # Load WCS
     # w = wcs.WCS(header)
     # Create xy array and then coordinates
     # x = np.arange(header['naxis1'])
     # y = np.arange(header['naxis2'])
     #
     # epsilon will be determined as the pixel size
-    epsilon = (np.abs(header['cdelt1'])*u.deg).to('',
-                equivalencies=u.dimensionless_angles())*distance.to(u.au)
+    epsilon = (np.abs(header["cdelt1"]) * u.deg).to(
+        "", equivalencies=u.dimensionless_angles()
+    ) * distance.to(u.au)
     # xx, yy = np.meshgrid(x, y)
     # world = w.wcs_pix2world(xx.flatten(), yy.flatten(), 0)
 
@@ -140,7 +163,7 @@ def generate_Vlsr(header, ra0:u.deg, dec0:u.deg, frame:str='fk5',
     # Ra = Lon, Dec = Lat
     # lat_PA = c*lat + s*lon
     # lon_PA = -s*lat + c*lon
-    # Deprojection 
+    # Deprojection
     # Major axis in in RA direction
     # lon_PA /= np.cos(inclination)
     # dep_angle = np.sqrt(lat_PA**2 + lon_PA**2)
@@ -148,13 +171,14 @@ def generate_Vlsr(header, ra0:u.deg, dec0:u.deg, frame:str='fk5',
     #
     # dep_angle
     angle_PA = results.theta
-    dep_radius = np.clip(results.r.to('',
-                         equivalencies=u.dimensionless_angles())*distance.to(u.au),
-                         epsilon.to(u.au), None)
-    Kep_velo = keplerian_field(dep_radius, angle_PA, 
-                    Mstar=Mstar, 
-                    inclination=inclination,
-                    R_out=R_out) 
+    dep_radius = np.clip(
+        results.r.to("", equivalencies=u.dimensionless_angles()) * distance.to(u.au),
+        epsilon.to(u.au),
+        None,
+    )
+    Kep_velo = keplerian_field(
+        dep_radius, angle_PA, Mstar=Mstar, inclination=inclination, R_out=R_out
+    )
     # Kep_velo = 29.78 * np.sqrt(Mstar/u.Msun / (dep_radius/u.au)) \
     #            * np.abs(np.sin(inclination)) * np.cos(angle_PA)*u.km/u.s
     Kep_velo += Vc

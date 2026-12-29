@@ -3,7 +3,6 @@ import numpy as np
 
 from astropy.io import fits
 from astropy import units as u
-from astropy.io import fits
 import velocity_tools.vgrad
 import pytest
 
@@ -182,10 +181,17 @@ def test_rank_and_local_threshold():
         assert np.isnan(values[3:]).all()
 
 
-@pytest.mark.parametrize("units", [
-    ("m/s", "m/s"), ("m s-1", "km/s"), ("km/s", "m/s"),
-    (None, "m/s"), ("m/s", None), (None, None),
-])
+@pytest.mark.parametrize(
+    "units",
+    [
+        ("m/s", "m/s"),
+        ("m s-1", "km/s"),
+        ("km/s", "m/s"),
+        (None, "m/s"),
+        ("m/s", None),
+        (None, None),
+    ],
+)
 def test_image_velocity_units(velocity_file, units):
     baseline = []
     for path in velocity_file:
@@ -219,17 +225,19 @@ def test_invalid_velocity_unit(velocity_file, index, unit):
 def test_indexed_neighborhood_membership():
     vg = velocity_tools.vgrad
     # Decreasing x, a masked pixel, and points immediately around the edge.
-    x = np.array([np.nextafter(1., 2.), 1., np.nextafter(1., 0.), 0.]) * u.arcsec
+    x = np.array([np.nextafter(1.0, 2.0), 1.0, np.nextafter(1.0, 0.0), 0.0]) * u.arcsec
     y = np.arange(3) * u.arcsec
     xx, yy = np.meshgrid(x, y)
     valid = np.ones(xx.shape, dtype=bool)
     valid[1, 2] = False
     xx, yy = xx[valid], yy[valid]
-    width = 2*u.arcsec
+    width = 2 * u.arcsec
     grid = list(vg._grid_neighborhoods(x, y, valid, width))
     points = list(vg._point_neighborhoods(xx, yy, width))
     assert len(grid) == len(points) == xx.size
     for i, (regular, irregular) in enumerate(zip(grid, points)):
-        members = np.flatnonzero((abs(xx - xx[i]) <= width/2) & (abs(yy - yy[i]) <= width/2))
+        members = np.flatnonzero(
+            (abs(xx - xx[i]) <= width / 2) & (abs(yy - yy[i]) <= width / 2)
+        )
         np.testing.assert_array_equal(regular, members)
         np.testing.assert_array_equal(irregular, members)

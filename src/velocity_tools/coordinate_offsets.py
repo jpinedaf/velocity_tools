@@ -60,11 +60,20 @@ _last_geometry = None
 def _sky_offsets(header, center, frame):
     global _last_geometry
     key = None
-    if (isinstance(header, Header) and isinstance(frame, str) and center.isscalar
-            and frame.lower() in ("icrs", "fk5", "fk4", "galactic")):
-        key = (tuple((card.keyword, card.value) for card in header.cards), frame,
-               tuple((angle.unit, angle.dtype, angle.value.tobytes())
-                     for angle in (center.spherical.lon, center.spherical.lat)))
+    if (
+        isinstance(header, Header)
+        and isinstance(frame, str)
+        and center.isscalar
+        and frame.lower() in ("icrs", "fk5", "fk4", "galactic")
+    ):
+        key = (
+            tuple((card.keyword, card.value) for card in header.cards),
+            frame,
+            tuple(
+                (angle.unit, angle.dtype, angle.value.tobytes())
+                for angle in (center.spherical.lon, center.spherical.lat)
+            ),
+        )
         previous = _last_geometry
         if previous is not None and key == previous[0]:
             return previous[1].copy(), previous[2].copy()
@@ -76,7 +85,7 @@ def _sky_offsets(header, center, frame):
     offset_frame = center.skyoffset_frame()
     for start in range(0, max(1, shape[0]), rows):
         stop = min(start + rows, shape[0])
-        yy, xx = np.mgrid[start:stop, :shape[1]]
+        yy, xx = np.mgrid[start:stop, : shape[1]]
         offsets = celestial.pixel_to_world(xx, yy).transform_to(offset_frame)
         if start == 0:
             lon = np.empty_like(offsets.lon, shape=shape)
@@ -147,8 +156,12 @@ def mask_velocity(cube, v_map, v_width=1.0 * u.km / u.s):
     vaxis = cube2.spectral_axis
     # Subtract in the centroid unit, exactly as Quantity subtraction does.
     # Retain Quantity's comparison rules for nonstandard inputs.
-    if (type(v_map) is u.Quantity and type(v_width) is u.Quantity
-            and vaxis.unit.is_equivalent(v_map.unit) and v_width.unit.is_equivalent(v_map.unit)):
+    if (
+        type(v_map) is u.Quantity
+        and type(v_width) is u.Quantity
+        and vaxis.unit.is_equivalent(v_map.unit)
+        and v_width.unit.is_equivalent(v_map.unit)
+    ):
         vaxis = vaxis.to_value(v_map.unit)
         v_width = v_width.to_value(v_map.unit)
         v_map = v_map.value
@@ -202,15 +215,18 @@ def average_profile(x, y, dx, dy=None, log=False, oversample=1.0):
     dybin = np.full(n_bin, np.nan)
     # Index the sample axes in C order, as boolean indexing does. Stable
     # sorting keeps floating-point reductions in their original order.
-    grouped = (indices.ndim > 0 and y.shape[:indices.ndim] == indices.shape
-               and (dy is None or dy.shape[:indices.ndim] == indices.shape))
+    grouped = (
+        indices.ndim > 0
+        and y.shape[: indices.ndim] == indices.shape
+        and (dy is None or dy.shape[: indices.ndim] == indices.shape)
+    )
     if grouped:
         order = np.argsort(indices, axis=None, kind="stable")
         boundaries = np.r_[0, np.cumsum(np.bincount(indices.ravel(), minlength=n_bin))]
     for i in range(n_bin):
         if grouped:
-            members = order[boundaries[i]:boundaries[i+1]]
-            count = boundaries[i+1] - boundaries[i]
+            members = order[boundaries[i] : boundaries[i + 1]]
+            count = boundaries[i + 1] - boundaries[i]
             selected = np.unravel_index(members, indices.shape)
         else:
             selected = indices == i
@@ -222,10 +238,10 @@ def average_profile(x, y, dx, dy=None, log=False, oversample=1.0):
             ybin[i] = np.mean(values)
             dybin[i] = np.std(values) / np.sqrt(count / oversample)
         else:
-            weights = 1.0 / dy[selected]**2
+            weights = 1.0 / dy[selected] ** 2
             ybin[i] = np.average(y[selected], weights=weights)
             dybin[i] = 1.0 / np.sqrt(np.sum(weights))
-    if log == False:
+    if not log:
         return xbin, ybin, dxbin, dybin
     else:
         return np.exp(xbin), ybin, dxbin, dybin

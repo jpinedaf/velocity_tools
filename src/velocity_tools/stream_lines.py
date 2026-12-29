@@ -70,17 +70,18 @@ def get_dphi(theta, theta0=np.radians(30)):
 @dataclass
 class _InfallOrbit:
     """Conic in its orbital plane, with phase measured from launch."""
+
     launch: float  # au
-    h: float       # au km/s
-    gm: float      # au (km/s)^2
+    h: float  # au km/s
+    gm: float  # au (km/s)^2
     inward: float  # km/s
 
     @classmethod
     def from_launch(cls, mass, r0, theta0, omega, v_r0):
         launch = r0.to_value(u.au)
-        h = (r0**2 * omega * np.sin(theta0)).to_value(u.au * u.km/u.s)
-        gm = (G * mass).to_value(u.au * (u.km/u.s)**2)
-        return cls(launch, h, gm, abs(v_r0.to_value(u.km/u.s)))
+        h = (r0**2 * omega * np.sin(theta0)).to_value(u.au * u.km / u.s)
+        gm = (G * mass).to_value(u.au * (u.km / u.s) ** 2)
+        return cls(launch, h, gm, abs(v_r0.to_value(u.km / u.s)))
 
     @property
     def p(self):
@@ -104,36 +105,54 @@ class _InfallOrbit:
         eccentricity = np.hypot(a, b)
         valid = (radius >= self.endpoint) & (radius <= self.launch) & (radius > 0)
         if eccentricity == 0 or self.h == 0:
-            return np.where(valid, 0., np.nan)
+            return np.where(valid, 0.0, np.nan)
         with np.errstate(divide="ignore", invalid="ignore"):
             # Solve the conic for tan(phase/2). Referencing launch avoids
             # subtracting nearly equal arccos values close to the start.
             delta = (self.p / radius) * ((self.launch - radius) / self.launch)
-            discriminant = b**2 + delta * (2*a - delta)
-            phase = 2*np.arctan2(delta, b + np.sqrt(np.maximum(discriminant, 0)))
-            residual = 2*a*np.sin(phase/2)**2 + b*np.sin(phase) - delta
-        return np.where(valid & (np.abs(residual) <= 64*np.finfo(float).eps *
-                                  (1 + eccentricity)), phase, np.nan)
+            discriminant = b**2 + delta * (2 * a - delta)
+            phase = 2 * np.arctan2(delta, b + np.sqrt(np.maximum(discriminant, 0)))
+            residual = 2 * a * np.sin(phase / 2) ** 2 + b * np.sin(phase) - delta
+        return np.where(
+            valid & (np.abs(residual) <= 64 * np.finfo(float).eps * (1 + eccentricity)),
+            phase,
+            np.nan,
+        )
 
     def speeds(self, phase, radius):
         if self.h == 0:
-            radial = -np.sqrt(self.inward**2 + 2*self.gm*(1/radius - 1/self.launch))
+            radial = -np.sqrt(
+                self.inward**2 + 2 * self.gm * (1 / radius - 1 / self.launch)
+            )
         else:
             a, b = self.coefficients
-            radial = -(a*np.sin(phase) + b*np.cos(phase)) * self.gm/self.h
-        return radial * u.km/u.s, self.h/radius * u.km/u.s
+            radial = -(a * np.sin(phase) + b * np.cos(phase)) * self.gm / self.h
+        return radial * u.km / u.s, self.h / radius * u.km / u.s
 
 
-def stream_line(r, mass=0.5*u.Msun, r0=1e4*u.au, theta0=30*u.deg,
-                omega=1e-14/u.s, v_r0=0*u.km/u.s):
+def stream_line(
+    r,
+    mass=0.5 * u.Msun,
+    r0=1e4 * u.au,
+    theta0=30 * u.deg,
+    omega=1e-14 / u.s,
+    v_r0=0 * u.km / u.s,
+):
     """Return polar angles on the inward branch, with NaN outside its bounds."""
     orbit = _InfallOrbit.from_launch(mass, r0, theta0, omega, v_r0)
     phase = orbit.phase(r.to_value(u.au))
     return np.arccos(np.cos(theta0).value * np.cos(phase)) * u.rad
 
 
-def stream_line_vel(r, theta, mass=0.5*u.Msun, r0=1e4*u.au, theta0=30*u.deg,
-                    omega=1e-14/u.s, v_r0=0*u.km/u.s):
+def stream_line_vel(
+    r,
+    theta,
+    mass=0.5 * u.Msun,
+    r0=1e4 * u.au,
+    theta0=30 * u.deg,
+    omega=1e-14 / u.s,
+    v_r0=0 * u.km / u.s,
+):
     """Return radial, polar and azimuthal speeds along the inward branch."""
     orbit = _InfallOrbit.from_launch(mass, r0, theta0, omega, v_r0)
     radius = r.to_value(u.au)
@@ -141,8 +160,11 @@ def stream_line_vel(r, theta, mass=0.5*u.Msun, r0=1e4*u.au, theta0=30*u.deg,
     radial, tangent = orbit.speeds(phase, radius)
     if orbit.h == 0:
         return radial, tangent, tangent
-    return (radial, tangent*np.cos(theta0)*np.sin(phase)/np.sin(theta),
-            tangent*np.sin(theta0)/np.sin(theta))
+    return (
+        radial,
+        tangent * np.cos(theta0) * np.sin(phase) / np.sin(theta),
+        tangent * np.sin(theta0) / np.sin(theta),
+    )
 
 
 def rotate_xyz(x, y, z, inc=30 * u.deg, pa=30 * u.deg):
@@ -219,22 +241,29 @@ def xyz_stream(
     if rmin is not None:
         stop = max(stop, rmin.to_value(u.au))
     if stop == 0:
-        raise ValueError("A radial orbit requires a positive rmin at the central singularity")
+        raise ValueError(
+            "A radial orbit requires a positive rmin at the central singularity"
+        )
     if stop > orbit.launch:
         radii = np.empty(0)
     else:
         count = int(np.ceil((orbit.launch - stop) / step))
         radii = orbit.launch - step * np.arange(count)
-        keep = (radii == orbit.launch) | (radii > stop + 4*np.spacing(orbit.launch))
+        keep = (radii == orbit.launch) | (radii > stop + 4 * np.spacing(orbit.launch))
         radii = np.append(radii[keep], stop)
     phase = orbit.phase(radii)
     radial, tangent = orbit.speeds(phase, radii)
     # The launch radius and azimuthal direction span the orbital plane.
-    launch_hat = np.array([np.sin(theta0)*np.cos(phi0), np.sin(theta0)*np.sin(phi0),
-                           np.cos(theta0)])
-    azimuth_hat = np.array([-np.sin(phi0), np.cos(phi0), 0.])
-    radial_hat = launch_hat[:, None]*np.cos(phase) + azimuth_hat[:, None]*np.sin(phase)
-    tangent_hat = azimuth_hat[:, None]*np.cos(phase) - launch_hat[:, None]*np.sin(phase)
+    launch_hat = np.array(
+        [np.sin(theta0) * np.cos(phi0), np.sin(theta0) * np.sin(phi0), np.cos(theta0)]
+    )
+    azimuth_hat = np.array([-np.sin(phi0), np.cos(phi0), 0.0])
+    radial_hat = launch_hat[:, None] * np.cos(phase) + azimuth_hat[:, None] * np.sin(
+        phase
+    )
+    tangent_hat = azimuth_hat[:, None] * np.cos(phase) - launch_hat[:, None] * np.sin(
+        phase
+    )
     position = radial_hat * (radii * u.au)
     velocity = radial_hat * radial + tangent_hat * tangent
     return rotate_xyz(*position, inc=inc, pa=pa), rotate_xyz(*velocity, inc=inc, pa=pa)
