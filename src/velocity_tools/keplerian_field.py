@@ -2,6 +2,7 @@ import numpy as np
 import astropy.units as u
 from .coordinate_offsets import generate_offsets
 from radio_beam import Beam
+from astropy.wcs import WCS
 from astropy.convolution import convolve
 from skimage.morphology import erosion
 
@@ -27,27 +28,37 @@ def convolve_Vlsr(V_lsr:np.ndarray, header, dilation:bool=False) -> np.ndarray:
         If dilation is True, then mask all convolved data beyond
         one beam.
     """
-    pixscale = np.abs(header['cdelt1'])*u.Unit(header['cunit1'])
-    my_beam = Beam.from_fits_header(header)
-    my_beam_kernel = my_beam.as_kernel(pixscale)
-    if dilation == False:
-        return convolve(V_lsr, my_beam_kernel, boundary='fill', fill_value=np.nan)
+    beam = Beam.from_fits_header(header)
+    wcs = WCS(header)
+    if wcs.has_celestial:
+        sky = wcs.celestial
+        # Projection-plane degrees per pixel in east, north order.
+        matrix = sky.pixel_scale_matrix[[sky.wcs.lng, sky.wcs.lat]]
     else:
-        v_convolved = convolve(V_lsr, my_beam_kernel, boundary='fill', fill_value=np.nan)
-        nimage = np.ceil(np.abs(header['BMAJ'] / header['CDELT1'])).astype(int)
-        if nimage % 2 == 0:
-            nimage += 1
-        # creates box with zeros with the size of the major axis, 
-        # and place a 1 at the center
-        center = (nimage - 1) // 2
-        box_beam = np.zeros((nimage, nimage))
-        box_beam[center, center] = 1
-        # convolve box with beam and then threshold it to half-power
-        beam_shape = convolve(box_beam, my_beam_kernel)
-        beam_footprint = ((beam_shape / beam_shape.max()) > 0.5) + 0
-        bad = erosion(np.isnan(V_lsr), beam_footprint)
-        v_convolved[bad] = np.nan
-        return v_convolved 
+        # Beam-only headers can specify angular pixel scales without CTYPE.
+        spatial = wcs.sub([1, 2])
+        scales = [u.Unit(unit or "deg").to(u.deg) for unit in spatial.wcs.cunit]
+        matrix = np.asarray(scales)[:, None] * spatial.pixel_scale_matrix
+
+    pa = beam.pa.to_value(u.rad)
+    axes = np.array([[np.sin(pa), np.cos(pa)], [np.cos(pa), -np.sin(pa)]])
+    widths = u.Quantity([beam.major, beam.minor]).to_value(u.deg)
+    # Columns span one FWHM along each beam axis in pixel coordinates.
+    pixel_axes = np.linalg.solve(matrix, axes * widths)
+    sigma = np.linalg.norm(pixel_axes, axis=1) / np.sqrt(8 * np.log(2))
+    nx, ny = np.ceil(5 * sigma).astype(int)
+    y, x = np.mgrid[-ny:ny+1, -nx:nx+1]
+    major, minor = np.linalg.inv(pixel_axes) @ np.array([x.ravel(), y.ravel()])
+    radius_sq = (major**2 + minor**2).reshape(x.shape)
+    kernel = np.exp(-4 * np.log(2) * radius_sq)
+    result = convolve(V_lsr, kernel, boundary="fill", fill_value=np.nan)
+    if dilation:
+        footprint = radius_sq < 0.25
+        rows, cols = np.nonzero(footprint)
+        footprint = footprint[rows.min():rows.max()+1, cols.min():cols.max()+1]
+        result[erosion(np.isnan(V_lsr), footprint)] = np.nan
+    return result
+
 
 @u.quantity_input#(R_out=u.au, Mstar=u.Msun, Vc=u.km/u.s, inclination)
 def keplerian_field(radius_2d:u.au, Pangle_2d:u.deg, 

@@ -108,3 +108,69 @@ def test_streamline_matches_numerical_integration(theta0):
         atol=0.02,
         rtol=0,
     )
+
+
+@pytest.mark.parametrize("latitude", [30, 130])
+def test_midplane_against_newtonian_orbit(latitude):
+    theta = latitude * u.deg
+    inward = 0.1 * u.km/u.s
+    position, velocity = sl.xyz_stream(mass=MASS, r0=R0, theta0=theta, phi0=0*u.deg,
+                                       omega=OMEGA, v_r0=inward, deltar=25*u.au)
+    position = u.Quantity(position).to_value(u.km).T
+    velocity = u.Quantity(velocity).to_value(u.km/u.s).T
+    launch = np.array([np.sin(theta), 0., np.cos(theta)])
+    azimuthal = (OMEGA * R0 * np.sin(theta)).to_value(u.km/u.s)
+    initial = np.r_[R0.to_value(u.km)*launch, -inward.value*launch + [0, azimuthal, 0]]
+    gm = (G*MASS).to_value(u.km**3/u.s**2)
+
+    def motion(t, state):
+        return np.r_[state[3:], -gm*state[:3]/np.linalg.norm(state[:3])**3]
+
+    def midplane(t, state):
+        return state[2]
+
+    midplane.terminal = True
+    targets = np.linalg.norm(position[-5:-1], axis=1)
+    def crossing(radius):
+        return lambda t, state: np.linalg.norm(state[:3]) - radius
+
+    solution = solve_ivp(motion, (0, 1e14), initial, events=[crossing(r) for r in targets]
+                         + [midplane], method="DOP853", rtol=1e-12, atol=1e-8)
+    reference = np.array([events[0] for events in solution.y_events])
+    for samples, truth in [(position, reference[:, :3]), (velocity, reference[:, 3:])]:
+        relative = np.linalg.norm(samples[-5:] - truth, axis=1) / np.linalg.norm(truth, axis=1)
+        assert np.all(relative <= 1e-5)
+
+
+def test_sampling_units_and_limits():
+    step = 73*u.au
+    kwargs = dict(r0=R0, rmin=R0-150*u.au)
+    pos, vel = sl.xyz_stream(**kwargs, deltar=step)
+    other = sl.xyz_stream(**kwargs, deltar=step.to(u.km))
+    for group, equivalent in zip((pos, vel), other):
+        np.testing.assert_allclose(u.Quantity(group).value, u.Quantity(equivalent).value)
+    np.testing.assert_allclose(np.linalg.norm(u.Quantity(pos).value, axis=0),
+                               [9000, 8927, 8854, 8850])
+    for group, unit in zip(sl.xyz_stream(rmin=2*R0), (u.au, u.km/u.s)):
+        assert len(group) == 3
+        assert all(q.shape == (0,) and q.unit.is_equivalent(unit) for q in group)
+    for invalid in [0, -1, np.nan, np.inf]:
+        with pytest.raises(ValueError, match="deltar"):
+            sl.xyz_stream(deltar=invalid*u.au)
+
+
+def test_periapsis_before_midplane():
+    # A tangential launch above circular speed with inward radial motion
+    # reaches periapsis while still above the disk.
+    omega = 2*np.sqrt(G*MASS/R0**3).to(1/u.s)
+    theta0 = 60*u.deg
+    inward = 0.3*u.km/u.s
+    kwargs = dict(mass=MASS, r0=R0, omega=omega, theta0=theta0, v_r0=inward)
+    position, velocity = sl.xyz_stream(**kwargs, deltar=50*u.au)
+    last = u.Quantity(position)[:, -1]
+    speed = u.Quantity(velocity)[:, -1]
+    assert last[2] > 0*u.au
+    assert abs(np.dot(last, speed) / (np.linalg.norm(last)*np.linalg.norm(speed))) < 1e-7
+    radius = np.linalg.norm(last)
+    angles = sl.stream_line([1, 0.999]*radius, **kwargs)
+    assert np.isnan(angles[1])

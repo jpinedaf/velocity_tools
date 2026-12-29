@@ -66,20 +66,12 @@ def generate_offsets(
     """
     #
     center = SkyCoord(ra0, dec0, frame=frame)
-    # Load WCS
-    w = wcs.WCS(header)
-    # Create xy array and then coordinates
-    xx, yy = np.meshgrid(np.arange(header["naxis1"]), np.arange(header["naxis2"]))
-    world = w.wcs_pix2world(xx.flatten(), yy.flatten(), 0)
-    radec = SkyCoord(world[0] * u.deg, world[1] * u.deg, frame=frame)
-    radec_off = radec.transform_to(center.skyoffset_frame())
-    #
-    # Ra = Lon, Dec = Lat
-    #
-    lon = radec_off[:].lon
-    lat = radec_off[:].lat
-    lon.shape = xx.shape
-    lat.shape = xx.shape
+    celestial = wcs.WCS(header).celestial
+    yy, xx = np.indices(celestial.array_shape)
+    sky = celestial.pixel_to_world(xx, yy)
+    offsets = sky.transform_to(center.skyoffset_frame())
+    lon = offsets.lon
+    lat = offsets.lat
     # Rotate the axes
     c, s = np.cos(pa_angle), np.sin(pa_angle)
     lat_pa = c * lat + s * lon
@@ -132,6 +124,9 @@ def average_profile(x, y, dx, dy=None, log=False, oversample=1.0):
     If log=True, then the bin sizes are constant in log space, and the average is
     calculated in the range [log(x), log(x)+dx].
 
+    Each bin includes its lower edge, and the final bin includes its upper edge.
+    Empty bins return NaN for both mean and uncertainty.
+
     oversample = 1.
             This is the number to correct for the correlated number of pixesl within a beam.
             Default is 1.
@@ -144,31 +139,35 @@ def average_profile(x, y, dx, dy=None, log=False, oversample=1.0):
     dybin : the uncertainty on the mean value calculation. This is the standard deviation of the points.
 
     """
-    if log == False:
-        # Linear space
-        xx = x
-    else:
-        # log space
-        xx = np.log(x)
-
-    xmin = np.min(xx)
-    xmax = np.max(xx)
-    n_bin = int(np.ceil((xmax - xmin) / dx))
-    xbin = np.zeros(n_bin)
-    dxbin = np.zeros(n_bin)
-    ybin = np.zeros(n_bin)
-    dybin = np.zeros(n_bin)
+    x, y = np.asarray(x), np.asarray(y)
+    if not np.isfinite(dx) or dx <= 0:
+        raise ValueError("Bin width must be finite and positive")
+    if log and np.any(x <= 0):
+        raise ValueError("Logarithmic bins require positive radii")
+    if dy is not None:
+        dy = np.asarray(dy)
+        if np.any(~np.isfinite(dy) | (dy <= 0)):
+            raise ValueError("Uncertainties must be finite and positive")
+    xx = np.log(x) if log else x
+    xmin, xmax = np.min(xx), np.max(xx)
+    n_bin = max(1, int(np.ceil((xmax - xmin) / dx)))
+    edges = xmin + np.arange(n_bin + 1) * dx
+    indices = np.searchsorted(edges[1:-1], xx, side="right")
+    xbin = edges[:-1] + dx * 0.5
+    dxbin = np.full(n_bin, dx * 0.5)
+    ybin = np.full(n_bin, np.nan)
+    dybin = np.full(n_bin, np.nan)
     for i in range(n_bin):
-        idx = np.where((xx > xmin + dx * i) & (xx < xmin + dx * (i + 1)))
-        xbin[i] = xmin + dx * (i + 0.5)
-        #
+        mask = indices == i
+        if not np.any(mask):
+            continue
         if dy is None:
-            ybin[i] = np.average(y[idx])
-            dybin[i] = np.std(y[idx]) / np.sqrt(y[idx].size / oversample)
+            ybin[i] = np.mean(y[mask])
+            dybin[i] = np.std(y[mask]) / np.sqrt(mask.sum() / oversample)
         else:
-            ybin[i] = np.average(y[idx], weights=1.0 / dy[idx] ** 2)
-            dybin[i] = 1.0 / np.sqrt(np.sum(1.0 / dy[idx] ** 2))
-        dxbin[i] = dx * 0.5
+            weights = 1.0 / dy[mask]**2
+            ybin[i] = np.average(y[mask], weights=weights)
+            dybin[i] = 1.0 / np.sqrt(np.sum(weights))
     if log == False:
         return xbin, ybin, dxbin, dybin
     else:

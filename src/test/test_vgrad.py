@@ -137,3 +137,80 @@ def test_vfit_image(velocity_file) -> None:
             distance=my_distance,
             n_oversample=2,
         )
+
+
+def test_noisy_grid():
+    y, x = np.indices((4, 5)) * u.arcsec
+    rng = np.random.default_rng(42)
+    noise = rng.normal(size=x.shape)
+    ev = rng.uniform(0.1, 0.3, x.shape) * u.km / u.s
+    v = (2 * x.value - y.value) * u.km / u.s + noise * ev
+    samples = (x, y, v, ev)
+    flat = tuple(sample.ravel() for sample in samples)
+    fit = velocity_tools.vgrad.vfit(*samples)
+    expected = velocity_tools.vgrad.vfit(*flat)
+    np.testing.assert_allclose(fit["v_pred"], expected["v_pred"].reshape(x.shape))
+    residual = (v.value - fit["v_pred"]) / ev.value
+    assert fit["chisq"] == pytest.approx(np.sum(residual**2) / (v.size - 3))
+    assert fit["chisq"] == pytest.approx(expected["chisq"])
+
+    options = dict(width=2.2 * u.arcsec, nmin=4)
+    local = velocity_tools.vgrad.vfit_local(*samples, **options)
+    flat_local = velocity_tools.vgrad.vfit_local(*flat, **options)
+    for key in local:
+        np.testing.assert_allclose(local[key], flat_local[key].reshape(x.shape))
+    for fitter in (velocity_tools.vgrad.vfit, velocity_tools.vgrad.vfit_local):
+        with pytest.raises(ValueError, match="matching shapes"):
+            fitter(x, y, v, ev.ravel())
+
+
+def test_rank_and_local_threshold():
+    x = np.array([0, 0, 1, 10, 11, 12, 20]) * u.arcsec
+    y = np.array([0, 1, 0, 10, 11, 12, 20]) * u.arcsec
+    v = (x.value + 2 * y.value) * u.km / u.s
+    ev = np.ones(x.size) * u.km / u.s
+    samples = (x, y, v, ev)
+    for section in (slice(3, 6), slice(0, 2)):
+        with pytest.raises(ValueError, match="unique plane"):
+            velocity_tools.vgrad.vfit(*(s[section] for s in samples))
+    fit = velocity_tools.vgrad.vfit(*(s[:3] for s in samples))
+    np.testing.assert_allclose(fit["v_pred"], v.value[:3], atol=1e-14)
+    assert np.isnan(fit["chisq"])
+    local = velocity_tools.vgrad.vfit_local(*samples, width=5 * u.arcsec, nmin=3)
+    for key, values in local.items():
+        np.testing.assert_allclose(values[:3], fit[key])
+        assert np.isnan(values[3:]).all()
+
+
+@pytest.mark.parametrize("units", [
+    ("m/s", "m/s"), ("m s-1", "km/s"), ("km/s", "m/s"),
+    (None, "m/s"), ("m/s", None), (None, None),
+])
+def test_image_velocity_units(velocity_file, units):
+    baseline = []
+    for path in velocity_file:
+        data, header = fits.getdata(path, header=True)
+        fits.writeto(path, data[:4, :4], header, overwrite=True)
+        baseline.append((data[:4, :4], header))
+    expected = velocity_tools.vgrad.vfit_image(*velocity_file, n_oversample=2)
+    for path, unit, (data, header) in zip(velocity_file, units, baseline):
+        if unit is None:
+            del header["BUNIT"]
+        else:
+            header["BUNIT"] = unit
+            data = (data * u.km / u.s).to_value(u.Unit(unit))
+        fits.writeto(path, data, header, overwrite=True)
+    actual = velocity_tools.vgrad.vfit_image(*velocity_file, n_oversample=2)
+    for key in ("grad", "posang", "paerr", "grad_err", "vc"):
+        np.testing.assert_allclose(actual[key], expected[key])
+    for key in ("VG", "VGerr", "VG_PA", "VG_PAerr", "VG_vc"):
+        assert actual["header"][key] == pytest.approx(expected["header"][key])
+
+
+@pytest.mark.parametrize("index,unit", [(0, "K"), (1, "invalid")])
+def test_invalid_velocity_unit(velocity_file, index, unit):
+    path = velocity_file[index]
+    fits.setval(path, "BUNIT", value=unit)
+    with pytest.raises(ValueError) as error:
+        velocity_tools.vgrad.vfit_image(*velocity_file)
+    assert path in str(error.value)

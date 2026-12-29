@@ -51,7 +51,7 @@ namespaces = false
 [tool.coverage.run]
 branch = true
 source = ["velocity_tools"]
-omit = ["*/velocity_tools/src/test/*"]
+omit = ["*/velocity_tools/src/test/*", "*/velocity_tools/_version.py"]
 
 [tool.pytest.ini_options]
 pythonpath = "src/test"

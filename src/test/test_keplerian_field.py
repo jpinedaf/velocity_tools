@@ -113,3 +113,31 @@ def test_generate_Vlsr(generate_dummy_file) -> None:
 #         Vc=vc0
 #     )
 #     assert ((vel1 - vel0) == vc0).all
+
+
+@pytest.mark.parametrize("major,minor,pa,rotation", [(8, 8, 0, 0), (12, 5, 37, 23)])
+def test_beam_in_sky_coordinates(major, minor, pa, rotation):
+    data = np.zeros((81, 81))
+    data[40, 40] = 1
+    header = fits.PrimaryHDU(data).header
+    header.update(CTYPE1="RA---TAN", CTYPE2="DEC--TAN", BMAJ=major/3600,
+                  BMIN=minor/3600, BPA=pa)
+    angle = np.deg2rad(rotation)
+    c, s = np.cos(angle), np.sin(angle)
+    header.update(CD1_1=-c/3600, CD2_1=-s/3600, CD1_2=-2*s/3600, CD2_2=2*c/3600)
+    y, x = np.indices(data.shape) - 40
+    east, north = -c*x - 2*s*y, -s*x + 2*c*y
+    angle = np.deg2rad(pa)
+    along = east*np.sin(angle) + north*np.cos(angle)
+    across = east*np.cos(angle) - north*np.sin(angle)
+    expected = 2 ** (-4 * ((along/major)**2 + (across/minor)**2))
+    result = convolve_Vlsr(data * u.K, header)
+    assert result.unit == u.K
+    np.testing.assert_allclose(result / result.max(), expected, atol=4e-6)
+
+    data[data == 0] = np.nan
+    with pytest.warns(Warning, match="NaN"):
+        masked = convolve_Vlsr(data, header, dilation=True)
+    # Boundary pixels exactly at half power are sensitive to roundoff.
+    interior = ~np.isclose(expected, 0.5)
+    np.testing.assert_array_equal(np.isfinite(masked[interior]), expected[interior] > 0.5)

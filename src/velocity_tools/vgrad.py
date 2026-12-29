@@ -6,6 +6,16 @@ import astropy.units as u
 from astropy.io import fits
 
 
+class _UndefinedPlaneError(ValueError):
+    """The input positions do not determine a unique plane."""
+
+
+def _flatten_samples(x, y, v, ev):
+    if not (x.shape == y.shape == v.shape == ev.shape):
+        raise ValueError("x, y, v and ev must have matching shapes")
+    return x.ravel(), y.ravel(), v.ravel(), ev.ravel()
+
+
 def vfit(x, y, v, ev, distance=300.0*u.pc):
     """
     .. py:function:: vfit(x, y, v, ev, [distance=300.0*u.pc])
@@ -25,11 +35,15 @@ def vfit(x, y, v, ev, distance=300.0*u.pc):
     units. Default value is 300 pc.
     :return: structure with results from the fit. The gradient is in units 
     of km/s/pc, while the position angle is in degrees measured 
-    East-from-North. Velocities are reported in km/s.
+    East-from-North. Velocities are reported in km/s. Predicted velocities
+    have the input shape. Three non-collinear samples give NaN reduced
+    chi-square because there are no residual degrees of freedom.
+    :raises ValueError: If shapes differ or positions cannot define a unique plane.
     """
-    # TODO:
-    # -Check input arrays have same length
-    #
+    shape = x.shape
+    x, y, v, ev = _flatten_samples(x, y, v, ev)
+    if x.size < 3:
+        raise _UndefinedPlaneError("A unique plane requires three non-collinear samples")
     if (np.count_nonzero(np.isnan(x))):  sys.exit('There are NaNs in x-axis')
     if (np.count_nonzero(np.isnan(y))):  sys.exit('There are NaNs in y-axis')
     if (np.count_nonzero(np.isnan(v))):  sys.exit('There are NaNs in v-axis')
@@ -57,28 +71,26 @@ def vfit(x, y, v, ev, distance=300.0*u.pc):
     dy = (y_d - y_mean)
     dv = (v_d - v_mean)
     #
-    M = np.array([[np.sum(wt), np.sum(dx * wt), np.sum(dy * wt)], 
-        [np.sum(dx * wt), np.sum(dx**2 * wt), np.sum(dx * dy * wt)], 
-        [np.sum(dy * wt), np.sum(dx * dy * wt), np.sum(dy**2 * wt)]])
-    try:
-        covar = np.linalg.inv(M.T)
-    except IOError:
-        sys.exit('Singular matrix: no solution returned')
-    coeffs = np.dot(covar, [[np.sum(dv * wt)], [np.sum(dx * dv * wt)],
-                    [np.sum(dy * dv * wt)]])
-    #
+    design = np.column_stack((np.ones(dx.size), dx, dy)) / ev_d[:, None]
+    left, singular_values, right = np.linalg.svd(design, full_matrices=False)
+    tolerance = np.finfo(design.dtype).eps * max(design.shape) * singular_values[0]
+    if singular_values[-1] <= tolerance:
+        raise _UndefinedPlaneError("A unique plane requires three non-collinear samples")
+    inverse_axes = right.T / singular_values
+    coeffs = inverse_axes @ (left.T @ (dv / ev_d))
+    covar = inverse_axes @ inverse_axes.T
     errx = np.sqrt(covar[1, 1])
     erry = np.sqrt(covar[2, 2])
     #
-    gx = coeffs[1][0]
-    gy = coeffs[2][0]
+    gx = coeffs[1]
+    gy = coeffs[2]
     # best fit mean V_lsr and predicted velocities
-    vc = coeffs[0][0] + v_mean
-    vp = coeffs[0][0] + gx * dx + gy * dy
+    vc = coeffs[0] + v_mean
+    vp = coeffs[0] + gx * dx + gy * dy
     grad = np.sqrt(gx**2 + gy**2)
     posang = np.rad2deg(np.arctan2(gx, gy))# + np.pi/2.)
     # chi^2_red
-    red_chisq = np.sum((dv - vp)**2 * wt) / (len(dv) - 3.)
+    red_chisq = np.sum((dv - vp)**2 * wt) / (dv.size - 3) if dv.size > 3 else np.nan
 
     vc_err = 0.
     # grad_err = np.sqrt((gx * errx)**2 + (gy * erry)**2) / grad
@@ -97,7 +109,7 @@ def vfit(x, y, v, ev, distance=300.0*u.pc):
     results = {'grad': grad, 'grad_err': grad_err, 
                'posang': posang, 'paerr': paerr, 
                'chisq': chisq, 'vc': vc, 'vc_err': vc_err,
-               'v_pred': vp}
+               'v_pred': vp.reshape(shape)}
 
     return results
 
@@ -130,47 +142,35 @@ def vfit_local(x, y, v, ev, distance=300.0*u.pc, width=45*u.arcsec, nmin=7.0):
     calculation, in units of angle. Default value is 45 arcsec.
     :float nmin: Minimum number of pixels in the requested box to perform the
     gradient fit. Default value is 7.
-    :return: structure with results from all the fits.
+    :return: Arrays with the input shape. Undersampled or collinear
+        neighborhoods have NaN entries.
     """
     
-    grad = np.empty(x.shape)
-    grad_err = np.empty(x.shape)
-    posang = np.empty(x.shape)
-    paerr = np.empty(x.shape)
-    vc = np.empty(x.shape)
-    chisq = np.empty(x.shape)
-    #
-    grad[:] = np.nan #
-    grad_err[:] = np.nan #
-    posang[:] = np.nan #
-    paerr[:] = np.nan #
-    vc[:] = np.nan #
-    chisq[:] = np.nan
-
+    shape = x.shape
+    x, y, v, ev = _flatten_samples(x, y, v, ev)
+    results = {key: np.full(x.size, np.nan)
+               for key in ("grad", "grad_err", "posang", "paerr", "vc", "chisq")}
     for index, (x_i, y_i) in enumerate(zip(x, y)):
-        # determine distances between all pixels to the one processing
-        # and select all pixels within a radius of width.
-        # dxy = np.sqrt((x - x_i)**2 + (y - y_i)**2)
-        # gd = (dxy <= width)
-        dx = np.abs(x - x_i)
-        dy = np.abs(y - y_i)
-        gd = (dx <= width * 0.5) & (dy <= width * 0.5)
-        # determine the gradient only of there are enough pixels
-        #
-        if np.sum(gd) > nmin:
-            res_grad = vfit(x[gd], y[gd], v[gd], ev[gd], distance=distance)
-            grad[index] = res_grad['grad']
-            grad_err[index] = res_grad['grad_err']
-            posang[index] = res_grad['posang']
-            paerr[index] = res_grad['paerr']
-            vc[index] = res_grad['vc']
-            chisq[index] = res_grad['chisq']
+        gd = (np.abs(x - x_i) <= width * 0.5) & (np.abs(y - y_i) <= width * 0.5)
+        if np.count_nonzero(gd) < max(nmin, 3):
+            continue
+        try:
+            fit = vfit(x[gd], y[gd], v[gd], ev[gd], distance=distance)
+        except _UndefinedPlaneError:
+            continue
+        for key, values in results.items():
+            values[index] = fit[key]
+    return {key: values.reshape(shape) for key, values in results.items()}
 
-    # after all the calculations, we store the results and return them
-    results = {'grad': grad, 'grad_err': grad_err, 
-           'posang': posang, 'paerr': paerr, 
-           'chisq': chisq, 'vc': vc, }
-    return results
+
+def _read_velocity_map(filename):
+    data, header = fits.getdata(filename, header=True)
+    bunit = header.get("BUNIT", "km/s")
+    try:
+        velocity = (data * u.Unit(bunit)).to(u.km / u.s)
+    except ValueError as exc:
+        raise ValueError(f"{filename}: invalid velocity BUNIT {bunit!r}") from exc
+    return velocity, header
 
 
 def vfit_image(file_vc, file_evc, distance=300.0*u.pc, width=None, 
@@ -209,16 +209,12 @@ def vfit_image(file_vc, file_evc, distance=300.0*u.pc, width=None,
     if (os.path.isfile(file_evc) == False):
         raise FileNotFoundError(f'File not found: {file_evc}')
     
-    vc, hd = fits.getdata(file_vc, header=True)
-    evc = fits.getdata(file_evc)
-    if (hd['BUNIT'] == 'm/s') | (hd['BUNIT'] == 'm s-1'):
-        unit_velo = 1e-3 * (u.km / u.s)
-    else:
-        unit_velo = u.km / u.s
+    vc, hd = _read_velocity_map(file_vc)
+    evc, _ = _read_velocity_map(file_evc)
+    if vc.shape != evc.shape:
+        raise ValueError("Velocity and uncertainty maps must have matching shapes")
     x = np.arange(hd['NAXIS1']) * hd['CDELT1'] * u.deg
     y = np.arange(hd['NAXIS2']) * hd['CDELT2'] * u.deg
-    vc *= unit_velo
-    evc *= unit_velo
     xv, yv = np.meshgrid(x, y, indexing='xy')
     gd = (np.isfinite(vc * evc) & (evc.value != 0))
     
