@@ -4,6 +4,7 @@ import os
 
 import astropy.units as u
 from astropy.io import fits
+from scipy.spatial import cKDTree
 
 
 class _UndefinedPlaneError(ValueError):
@@ -52,6 +53,10 @@ def vfit(x, y, v, ev, distance=300.0*u.pc):
     #
     if (distance <= 0):  sys.exit('distance cannot be negative')
 
+    return _fit_plane(*_fit_inputs(x, y, v, ev, distance), shape)
+
+
+def _fit_inputs(x, y, v, ev, distance):
     x_d = (x.to('', equivalencies=u.dimensionless_angles()) * distance).to(u.pc).value
     y_d = (y.to('', equivalencies=u.dimensionless_angles()) * distance).to(u.pc).value
 
@@ -61,6 +66,10 @@ def vfit(x, y, v, ev, distance=300.0*u.pc):
     v_d = v.to(u.km / u.s).value
     ev_d = ev.to(u.km / u.s).value
     wt = 1.0 / ev_d**2
+    return x_d, y_d, v_d, ev_d, wt
+
+
+def _fit_plane(x_d, y_d, v_d, ev_d, wt, shape):
     #
     suma = np.sum(wt)
     x_mean = np.sum(x_d * wt) / suma
@@ -148,14 +157,62 @@ def vfit_local(x, y, v, ev, distance=300.0*u.pc, width=45*u.arcsec, nmin=7.0):
     
     shape = x.shape
     x, y, v, ev = _flatten_samples(x, y, v, ev)
+    groups = _point_neighborhoods(x, y, width)
+    return _local_fits(x, y, v, ev, distance, nmin, groups, shape)
+
+
+def _point_neighborhoods(x, y, width):
+    # A Chebyshev ball has the original square window. Sorted indices keep
+    # the reduction and SVD input order identical to boolean indexing.
+    if (x.size and isinstance(x, u.Quantity) and isinstance(y, u.Quantity)
+            and isinstance(width, u.Quantity) and width.isscalar
+            and width.unit.is_equivalent(x.unit) and x.unit == y.unit
+            and x.dtype == y.dtype == np.float64 and np.isfinite(width)
+            and width >= 0 and np.isfinite(x).all() and np.isfinite(y).all()):
+        points = np.column_stack((x.value, y.value))
+        tree = cKDTree(points)
+        radius = (width * 0.5).to_value(x.unit)
+        for point in points:
+            yield np.asarray(tree.query_ball_point(point, radius, p=np.inf,
+                                                   return_sorted=True), dtype=np.intp)
+    else:
+        for x_i, y_i in zip(x, y):
+            match = (np.abs(x - x_i) <= width * 0.5) & (np.abs(y - y_i) <= width * 0.5)
+            yield np.flatnonzero(match)
+
+
+def _grid_neighborhoods(x, y, valid, width):
+    # Axis membership uses the same angular subtraction as the point path,
+    # including for decreasing FITS axes and samples on a floating-point edge.
+    def windows(axis):
+        for center in axis:
+            members = np.flatnonzero(np.abs(axis - center) <= width * 0.5)
+            yield slice(members[0], members[-1] + 1) if members.size else slice(0, 0)
+    cols, rows = list(windows(x)), list(windows(y))
+    indices = np.full(valid.shape, -1, dtype=np.intp)
+    indices[valid] = np.arange(np.count_nonzero(valid))
+    for row, col in zip(*np.nonzero(valid)):
+        box = indices[rows[row], cols[col]]
+        yield box[box >= 0]
+
+
+def _local_fits(x, y, v, ev, distance, nmin, groups, shape):
     results = {key: np.full(x.size, np.nan)
                for key in ("grad", "grad_err", "posang", "paerr", "vc", "chisq")}
-    for index, (x_i, y_i) in enumerate(zip(x, y)):
-        gd = (np.abs(x - x_i) <= width * 0.5) & (np.abs(y - y_i) <= width * 0.5)
-        if np.count_nonzero(gd) < max(nmin, 3):
+    inputs = None
+    # Invalid samples must only raise if a selected neighborhood contains them.
+    clean = (isinstance(distance, u.Quantity) and distance.isscalar
+             and np.isfinite(v).all() and np.isfinite(ev).all() and np.all(ev != 0))
+    for index, gd in enumerate(groups):
+        if gd.size < max(3, nmin):
             continue
         try:
-            fit = vfit(x[gd], y[gd], v[gd], ev[gd], distance=distance)
+            if clean and distance > 0:
+                if inputs is None:
+                    inputs = _fit_inputs(x, y, v, ev, distance)
+                fit = _fit_plane(*(values[gd] for values in inputs), (gd.size,))
+            else:
+                fit = vfit(x[gd], y[gd], v[gd], ev[gd], distance=distance)
         except _UndefinedPlaneError:
             continue
         for key, values in results.items():
@@ -224,8 +281,9 @@ def vfit_image(file_vc, file_evc, distance=300.0*u.pc, width=None,
     beam_pix = np.abs((hd['BMAJ'] * hd['BMIN']) / 
                      (4 * hd['CDELT1'] * hd['CDELT2']))
     result_all = vfit(xv[gd], yv[gd], vc[gd], evc[gd], distance=distance)
-    result = vfit_local(xv[gd], yv[gd], vc[gd], evc[gd], distance=distance, 
-        width=width, nmin=n_oversample * beam_pix)
+    groups = _grid_neighborhoods(x, y, gd, width)
+    result = _local_fits(xv[gd], yv[gd], vc[gd], evc[gd], distance,
+                         n_oversample * beam_pix, groups, (np.count_nonzero(gd),))
     grad = np.empty(vc.shape) + np.nan
     grad_err = np.empty(vc.shape) + np.nan
     grad_PA = np.empty(vc.shape) + np.nan

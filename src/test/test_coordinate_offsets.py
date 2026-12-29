@@ -155,3 +155,53 @@ def test_deprecated_velocity_wrappers(monkeypatch):
     convolve.assert_called_once_with(data, header, dilation=False)
     with pytest.warns(DeprecationWarning, match=r"removed in version 1\.5\. Use keplerian_field\.generate_Vlsr"):
         assert coordinate_offsets.generate_Vlsr(1*u.au, 0*u.deg) is None
+
+
+def test_tiled_offsets_and_cache_isolation():
+    header = fits.PrimaryHDU(np.zeros((260, 256))).header
+    header.update(CTYPE1="RA---TAN", CTYPE2="DEC--TAN", CDELT1=-0.001,
+                  CDELT2=0.001, CRVAL1=20., CRVAL2=10., CRPIX1=128, CRPIX2=128)
+    center = SkyCoord(20*u.deg, 10*u.deg, frame="fk5")
+    yy, xx = np.indices((260, 256))
+    for delta in (0., 0.1):
+        header["CRVAL1"] = 20. + delta
+        expected = WCS(header).pixel_to_world(xx, yy).transform_to(center.skyoffset_frame())
+        for angle in (30, 45):
+            result = coordinate_offsets.generate_offsets(header, center.ra, center.dec,
+                                                        pa_angle=angle*u.deg)
+            np.testing.assert_array_equal(result.pre_lon, expected.lon)
+            np.testing.assert_array_equal(result.pre_lat, expected.lat)
+            assert result.pre_lon.wrap_angle == expected.lon.wrap_angle
+            result.pre_lon[0, 0] = 90*u.deg
+            result.pre_lat[0, 0] = 90*u.deg
+
+
+def test_mask_cutoff_neighbors(frequency_cube):
+    width = 1*u.km/u.s
+    edge = width.to_value(u.m/u.s)
+    row = [np.nextafter(edge, 0), edge, np.nextafter(edge, np.inf)]
+    centroids = np.array([row, row]) * u.m/u.s
+    mask = coordinate_offsets.mask_velocity(frequency_cube, centroids, width)
+    np.testing.assert_array_equal(mask[0], [[1, 0, 0], [1, 0, 0]])
+    assert mask.dtype == np.dtype(float)
+
+
+def test_grouped_profiles_preserve_reduction_order():
+    rng = np.random.default_rng(42)
+    radii = rng.choice([1., 2., 4., 5.], (24, 16))
+    values = rng.normal(size=radii.shape)
+    errors = rng.uniform(0.1, 0.5, radii.shape)
+    for dy in (None, errors):
+        _, means, _, uncertainties = coordinate_offsets.average_profile(radii, values, 1, dy)
+        for i, lower in enumerate(range(1, 5)):
+            members = (radii == lower) if lower < 4 else (radii >= lower)
+            group = values[members]
+            if not group.size:
+                assert np.isnan(means[i]) and np.isnan(uncertainties[i])
+            elif dy is None:
+                assert means[i] == np.mean(group)
+                assert uncertainties[i] == np.std(group) / np.sqrt(group.size)
+            else:
+                weights = 1.0 / dy[members]**2
+                assert means[i] == np.average(group, weights=weights)
+                assert uncertainties[i] == 1.0 / np.sqrt(weights.sum())
