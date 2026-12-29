@@ -66,6 +66,15 @@ def get_dphi(theta, theta0=np.radians(30)):
     return np.arccos(np.tan(theta0) / np.tan(theta))
 
 
+def _orbital_elements(mu, nu, theta0):
+    # Write ecc**2 as a sum of squares. When nu is zero, this keeps
+    # cos(orb_ang) exactly at +/-1 instead of rounding outside arccos's domain.
+    sin_theta0 = np.sin(theta0)
+    e_cos = 1 - mu * sin_theta0**2
+    ecc = np.hypot(e_cos, nu * sin_theta0)
+    return ecc, np.arccos(e_cos / ecc)
+
+
 def stream_line(
     r,
     mass=0.5 * u.Msun,
@@ -96,10 +105,7 @@ def stream_line(
     # mu and nu are dimensionless
     mu = (rc / r0).decompose().value
     nu = (v_r0 * np.sqrt(rc / (G * mass))).decompose().value
-    # epsilon is the dimensionless energy
-    epsilon = nu**2 + mu**2 * np.sin(theta0) ** 2 - 2 * mu
-    ecc = np.sqrt(1 + epsilon * np.sin(theta0) ** 2)
-    orb_ang = np.arccos((1 - mu * np.sin(theta0) ** 2) / ecc)
+    ecc, orb_ang = _orbital_elements(mu, nu, theta0)
     # the first element in the streamline is the starting point
     theta[0] = rad_theta0
     # Initial guess at largest radius is theta0 +- initguess towards the midplane
@@ -180,9 +186,7 @@ def stream_line_vel(
     # mu and nu are dimensionless
     mu = (rc / r0).decompose().value
     nu = (v_r0 * np.sqrt(rc / (G * mass))).decompose().value
-    epsilon = nu**2 + mu**2 * np.sin(theta0) ** 2 - 2 * mu
-    ecc = np.sqrt(1 + epsilon * np.sin(theta0) ** 2)
-    orb_ang = np.arccos((1 - mu * np.sin(theta0) ** 2) / ecc)
+    ecc, orb_ang = _orbital_elements(mu, nu, theta0)
     cos_ratio = np.cos(theta) / np.cos(theta0)
     xi = np.arccos(cos_ratio) + orb_ang.to(u.rad)  # .value
     #
